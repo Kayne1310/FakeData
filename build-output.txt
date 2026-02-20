@@ -1,0 +1,31 @@
+﻿
+> fake-data-app@0.1.0 build
+> next build
+
+Γû▓ Next.js 16.1.6 (Turbopack)
+
+  Creating an optimized production build ...
+Γ£ô Compiled successfully in 9.1s
+  Running TypeScript ...
+  Collecting page data using 7 workers ...
+  Generating static pages using 7 workers (0/10) ...
+  Generating static pages using 7 workers (2/10) 
+  Generating static pages using 7 workers (4/10) 
+  Generating static pages using 7 workers (7/10) 
+Γ£ô Generating static pages using 7 workers (10/10) in 1509.3ms
+  Finalizing page optimization ...
+
+Route (app)
+Γöî Γùï /
+Γö£ Γùï /_not-found
+Γö£ ╞Æ /api/db/connect
+Γö£ ╞Æ /api/db/generate
+Γö£ ╞Æ /api/db/monitor
+Γö£ ╞Æ /api/db/schema
+Γö£ ╞Æ /api/db/table-data
+Γöö Γùï /generator
+
+
+Γùï  (Static)   prerendered as static content
+╞Æ  (Dynamic)  server-rendered on demand
+

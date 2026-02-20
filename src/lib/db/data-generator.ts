@@ -1,0 +1,326 @@
+import { faker } from '@faker-js/faker';
+import { GenerateRequest, JoinDefinition, TableGenerateConfig, TaskStatus } from '@/types/database';
+import { executeQuery, getCurrentConfig } from './connection';
+
+// In-memory task tracker
+const tasks: Map<string, TaskStatus> = new Map();
+let taskIdCounter = 0;
+
+export function getTasks(): TaskStatus[] {
+    return Array.from(tasks.values()).sort((a, b) =>
+        new Date(b.startedAt).getTime() - new Date(a.startedAt).getTime()
+    );
+}
+
+export function getTask(id: string): TaskStatus | undefined {
+    return tasks.get(id);
+}
+
+// ===== Topological Sort =====
+function topologicalSort(
+    tables: TableGenerateConfig[],
+    joinDefs: JoinDefinition[]
+): TableGenerateConfig[] {
+    const tableMap = new Map<string, TableGenerateConfig>();
+    tables.forEach(t => tableMap.set(t.tableName, t));
+
+    // Build adjacency: fromTable depends on toTable
+    const inDegree = new Map<string, number>();
+    const adj = new Map<string, Set<string>>(); // toTable -> set of fromTables
+
+    tables.forEach(t => {
+        inDegree.set(t.tableName, 0);
+        adj.set(t.tableName, new Set());
+    });
+
+    for (const jd of joinDefs) {
+        // fromTable.fromColumn references toTable.toColumn
+        // So toTable must be inserted BEFORE fromTable
+        if (tableMap.has(jd.fromTable) && tableMap.has(jd.toTable)) {
+            adj.get(jd.toTable)!.add(jd.fromTable);
+            inDegree.set(jd.fromTable, (inDegree.get(jd.fromTable) || 0) + 1);
+        }
+    }
+
+    // BFS / Kahn's algorithm
+    const queue: string[] = [];
+    inDegree.forEach((deg, name) => {
+        if (deg === 0) queue.push(name);
+    });
+
+    const sorted: TableGenerateConfig[] = [];
+    while (queue.length > 0) {
+        const current = queue.shift()!;
+        sorted.push(tableMap.get(current)!);
+        for (const neighbor of adj.get(current) || []) {
+            inDegree.set(neighbor, (inDegree.get(neighbor) || 0) - 1);
+            if (inDegree.get(neighbor) === 0) {
+                queue.push(neighbor);
+            }
+        }
+    }
+
+    if (sorted.length !== tables.length) {
+        throw new Error('Circular dependency detected between tables! Please check your JOIN definitions.');
+    }
+
+    return sorted;
+}
+
+// ===== Sequential ID counter (per generation session) =====
+let sequentialIdCounter = 0;
+export function resetSequentialId() { sequentialIdCounter = 0; }
+
+// ===== Generate Fake Value =====
+function generateFakeValue(fakerType: string, dataType: string, maxLength: number | null): unknown {
+    // Handle custom types first
+    if (fakerType.startsWith('custom.')) {
+        const customType = fakerType.split('.')[1];
+        switch (customType) {
+            case 'null': return null;
+            case 'emptyString': return '';
+            case 'zero': return 0;
+            case 'true': return true;
+            case 'false': return false;
+            case 'now': return new Date().toISOString();
+            case 'sequentialId': return ++sequentialIdCounter;
+            default: return null;
+        }
+    }
+
+    try {
+        const [category, method] = fakerType.split('.');
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const fakerObj = faker as any;
+        if (fakerObj[category] && typeof fakerObj[category][method] === 'function') {
+            let value = fakerObj[category][method]();
+            // Truncate strings to maxLength
+            if (typeof value === 'string' && maxLength && value.length > maxLength) {
+                value = value.substring(0, maxLength);
+            }
+            return value;
+        }
+    } catch { /* fallback below */ }
+
+    // Fallback based on data type
+    const dt = dataType.toLowerCase();
+    if (dt.includes('int')) return faker.number.int({ min: 1, max: 10000 });
+    if (dt.includes('float') || dt.includes('decimal') || dt.includes('numeric') || dt.includes('double') || dt.includes('money'))
+        return faker.number.float({ min: 0, max: 10000, fractionDigits: 2 });
+    if (dt.includes('bool') || dt.includes('bit')) return faker.datatype.boolean();
+    if (dt.includes('date') || dt.includes('time')) return faker.date.past().toISOString();
+    if (dt.includes('uuid') || dt.includes('uniqueidentifier')) return faker.string.uuid();
+    return faker.lorem.word();
+}
+
+// ===== Build INSERT SQL =====
+function buildInsertSQL(
+    tableName: string,
+    schemaName: string,
+    columns: string[],
+    rows: unknown[][],
+    dbType: string
+): string[] {
+    const sqls: string[] = [];
+    const fullTableName = schemaName ? `${schemaName}.${tableName}` : tableName;
+    const colList = columns.map(c => {
+        if (dbType === 'mssql') return `[${c}]`;
+        if (dbType === 'mysql') return `\`${c}\``;
+        return `"${c}"`;
+    }).join(', ');
+
+    // Batch inserts (50 rows per statement)
+    const batchSize = 50;
+    for (let i = 0; i < rows.length; i += batchSize) {
+        const batch = rows.slice(i, i + batchSize);
+        const valueStrings = batch.map(row => {
+            const vals = row.map(v => {
+                if (v === null || v === undefined) return 'NULL';
+                if (typeof v === 'number') return String(v);
+                if (typeof v === 'boolean') return v ? '1' : '0';
+                if (v instanceof Date) return `'${v.toISOString()}'`;
+                return `'${String(v).replace(/'/g, "''")}'`;
+            });
+            return `(${vals.join(', ')})`;
+        });
+
+        sqls.push(`INSERT INTO ${fullTableName} (${colList}) VALUES ${valueStrings.join(', ')}`);
+    }
+
+    return sqls;
+}
+
+// ===== Main Generate Function =====
+export async function generateFakeData(request: GenerateRequest): Promise<string> {
+    const config = getCurrentConfig();
+    if (!config) throw new Error('Not connected to database');
+
+    const taskId = String(++taskIdCounter);
+    const task: TaskStatus = {
+        id: taskId,
+        tableName: 'All Tables',
+        status: 'running',
+        progress: 0,
+        rowsInserted: 0,
+        totalRows: request.tables.reduce((sum, t) => sum + t.rowCount, 0),
+        startedAt: new Date().toISOString(),
+    };
+    tasks.set(taskId, task);
+
+    try {
+        // 1. Topological sort
+        const sortedTables = topologicalSort(request.tables, request.joinDefinitions);
+
+        // Store generated PK values per table for JOIN reference
+        const generatedValues: Map<string, Map<string, unknown[]>> = new Map();
+
+        // 2. Generate and insert per table
+        for (let ti = 0; ti < sortedTables.length; ti++) {
+            const tableConfig = sortedTables[ti];
+            task.tableName = tableConfig.tableName;
+            task.progress = Math.round((ti / sortedTables.length) * 100);
+
+            // Find JoinDefinitions for this table
+            const tableJoins = request.joinDefinitions.filter(jd => jd.fromTable === tableConfig.tableName);
+
+            // Build columns to insert (skip auto-increment)
+            const columnsToInsert = tableConfig.columns.filter(c => !c.skip);
+            const columnNames = columnsToInsert.map(c => c.columnName);
+
+            // Generate rows
+            const rows: unknown[][] = [];
+            for (let ri = 0; ri < tableConfig.rowCount; ri++) {
+                const row: unknown[] = [];
+                for (const col of columnsToInsert) {
+                    // Check if this column has a JOIN definition
+                    const joinDef = col.joinDefinitionId
+                        ? request.joinDefinitions.find(jd => jd.id === col.joinDefinitionId)
+                        : tableJoins.find(jd => jd.fromColumn === col.columnName);
+
+                    if (joinDef) {
+                        // Get value from JOIN
+                        const value = getJoinValue(joinDef, generatedValues);
+                        row.push(value);
+                    } else if (col.customValues && col.customValues.length > 0) {
+                        // Random from custom values
+                        const idx = Math.floor(Math.random() * col.customValues.length);
+                        row.push(col.customValues[idx]);
+                    } else {
+                        // Generate fake value
+                        const tableCol = tableConfig.columns.find(tc => tc.columnName === col.columnName);
+                        const dataType = (tableCol as unknown as { dataType?: string })?.dataType || 'varchar';
+                        const maxLength = (tableCol as unknown as { maxLength?: number })?.maxLength || null;
+                        row.push(generateFakeValue(col.fakerType, dataType, maxLength));
+                    }
+                }
+                rows.push(row);
+            }
+
+            // Store generated values for this table (for child table JOINs)
+            const tableValues = new Map<string, unknown[]>();
+            columnNames.forEach((colName, idx) => {
+                tableValues.set(colName, rows.map(r => r[idx]));
+            });
+            generatedValues.set(tableConfig.tableName, tableValues);
+
+            // Build and execute INSERT SQL
+            const sqls = buildInsertSQL(tableConfig.tableName, tableConfig.schemaName, columnNames, rows, config.type);
+
+            // Enable IDENTITY_INSERT for MSSQL if needed
+            const hasIdentityCol = tableConfig.columns.some(c => c.skip === false && columnsToInsert.some(ci => ci.columnName === c.columnName));
+
+            for (const sqlText of sqls) {
+                let finalSql = sqlText;
+                if (config.type === 'mssql' && hasIdentityCol) {
+                    // Wrap with SET IDENTITY_INSERT if applicable
+                    const fullName = tableConfig.schemaName ? `${tableConfig.schemaName}.${tableConfig.tableName}` : tableConfig.tableName;
+                    finalSql = `SET IDENTITY_INSERT ${fullName} ON; ${sqlText}; SET IDENTITY_INSERT ${fullName} OFF;`;
+                }
+                await executeQuery(finalSql, tableConfig.tableName);
+            }
+
+            task.rowsInserted += tableConfig.rowCount;
+        }
+
+        task.status = 'done';
+        task.progress = 100;
+        task.completedAt = new Date().toISOString();
+        return taskId;
+
+    } catch (error) {
+        task.status = 'error';
+        task.error = error instanceof Error ? error.message : String(error);
+        task.completedAt = new Date().toISOString();
+        throw error;
+    }
+}
+
+function getJoinValue(
+    joinDef: JoinDefinition,
+    generatedValues: Map<string, Map<string, unknown[]>>
+): unknown {
+    if (joinDef.mode === 'select' && joinDef.selectedValues.length > 0) {
+        // Random from user-selected values
+        const idx = Math.floor(Math.random() * joinDef.selectedValues.length);
+        return joinDef.selectedValues[idx];
+    }
+
+    // Try to get from generated values (for 'generate' mode)
+    const targetTableValues = generatedValues.get(joinDef.toTable);
+    if (targetTableValues) {
+        const colValues = targetTableValues.get(joinDef.toColumn);
+        if (colValues && colValues.length > 0) {
+            const idx = Math.floor(Math.random() * colValues.length);
+            return colValues[idx];
+        }
+    }
+
+    // Fallback: return a random int
+    return faker.number.int({ min: 1, max: 100 });
+}
+
+// ===== Preview (without inserting) =====
+export function previewFakeData(request: GenerateRequest): Record<string, Record<string, unknown>[]> {
+    const sortedTables = topologicalSort(request.tables, request.joinDefinitions);
+    const generatedValues: Map<string, Map<string, unknown[]>> = new Map();
+    const result: Record<string, Record<string, unknown>[]> = {};
+
+    for (const tableConfig of sortedTables) {
+        const tableJoins = request.joinDefinitions.filter(jd => jd.fromTable === tableConfig.tableName);
+        const columnsToInsert = tableConfig.columns.filter(c => !c.skip);
+        const rows: Record<string, unknown>[] = [];
+
+        // Preview max 10 rows
+        const previewCount = Math.min(tableConfig.rowCount, 10);
+
+        for (let ri = 0; ri < previewCount; ri++) {
+            const row: Record<string, unknown> = {};
+            for (const col of columnsToInsert) {
+                const joinDef = col.joinDefinitionId
+                    ? request.joinDefinitions.find(jd => jd.id === col.joinDefinitionId)
+                    : tableJoins.find(jd => jd.fromColumn === col.columnName);
+
+                if (joinDef) {
+                    row[col.columnName] = getJoinValue(joinDef, generatedValues);
+                } else if (col.customValues && col.customValues.length > 0) {
+                    row[col.columnName] = col.customValues[Math.floor(Math.random() * col.customValues.length)];
+                } else {
+                    const dataType = 'varchar';
+                    row[col.columnName] = generateFakeValue(col.fakerType, dataType, null);
+                }
+            }
+            rows.push(row);
+        }
+
+        // Store generated values
+        const tableValues = new Map<string, unknown[]>();
+        for (const col of columnsToInsert) {
+            tableValues.set(col.columnName, rows.map(r => r[col.columnName]));
+        }
+        generatedValues.set(tableConfig.tableName, tableValues);
+
+        result[tableConfig.tableName] = rows;
+    }
+
+    return result;
+}
