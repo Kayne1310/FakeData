@@ -1,18 +1,31 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { Form, Input, InputNumber, Select, Button, Card, Alert, Segmented } from 'antd';
-import { DatabaseOutlined, LinkOutlined, ThunderboltOutlined } from '@ant-design/icons';
+import { Form, Input, InputNumber, Select, Button, Card, Alert, Segmented, Typography, Popconfirm } from 'antd';
+import { DatabaseOutlined, LinkOutlined, ThunderboltOutlined, HistoryOutlined, DeleteOutlined } from '@ant-design/icons';
 import { useAppStore } from '@/store/useAppStore';
 import { DatabaseConfig, DatabaseType } from '@/types/database';
+
+const { Text } = Typography;
 
 export default function ConnectionForm() {
     const { connect, isConnecting, connectionError, isConnected } = useAppStore();
     const [mode, setMode] = useState<'manual' | 'connectionString'>('manual');
+    const [history, setHistory] = useState<DatabaseConfig[]>([]);
     const [form] = Form.useForm();
 
-    // Auto-load config from localStorage on mount
+    // Auto-load config and history from localStorage on mount
     useEffect(() => {
+        const savedHistory = localStorage.getItem('db_connection_history');
+        if (savedHistory) {
+            try {
+                const parsedHistory: DatabaseConfig[] = JSON.parse(savedHistory);
+                setHistory(parsedHistory);
+            } catch (error) {
+                console.error('Failed to parse history', error);
+            }
+        }
+
         const savedConfig = localStorage.getItem('db_connection_config');
         if (savedConfig) {
             try {
@@ -50,7 +63,22 @@ export default function ConnectionForm() {
         // Save to localStorage
         localStorage.setItem('db_connection_config', JSON.stringify(config));
 
+        // Update history
+        setHistory(prev => {
+            // Remove exact duplicates
+            const filtered = prev.filter(h => h.database !== config.database || h.host !== config.host);
+            const nextHistory = [config, ...filtered].slice(0, 5); // Keep last 5
+            localStorage.setItem('db_connection_history', JSON.stringify(nextHistory));
+            return nextHistory;
+        });
+
         await connect(config);
+    };
+
+    const handleQuickLogin = (config: DatabaseConfig) => {
+        form.setFieldsValue(config);
+        setMode(config.useConnectionString ? 'connectionString' : 'manual');
+        handleConnect(config as unknown as Record<string, string | number>); // Auto trigger submit
     };
 
     const defaultPorts: Record<string, number> = { mssql: 1433, postgresql: 5432, mysql: 3306 };
@@ -128,6 +156,59 @@ export default function ConnectionForm() {
                     </Button>
                 </Form>
             </Card>
+
+            {history.length > 0 && (
+                <Card className="connection-card" bordered={false} style={{ marginTop: 24, padding: '8px 16px' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
+                        <Text strong style={{ color: '#ccc' }}>
+                            <HistoryOutlined style={{ marginRight: 8 }} />
+                            Đăng nhập nhanh (Lịch sử)
+                        </Text>
+                        <Popconfirm
+                            title="Xoá lịch sử?"
+                            description="Bạn có muốn xoá tất cả lịch sử kết nối?"
+                            onConfirm={() => {
+                                setHistory([]);
+                                localStorage.removeItem('db_connection_history');
+                            }}
+                            okText="Xoá"
+                            cancelText="Huỷ"
+                        >
+                            <Button type="text" size="small" danger icon={<DeleteOutlined />} />
+                        </Popconfirm>
+                    </div>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                        {history.map((h, i) => (
+                            <div
+                                key={i}
+                                className="history-item"
+                                onClick={() => handleQuickLogin(h)}
+                                style={{
+                                    padding: '8px 12px',
+                                    background: 'rgba(255,255,255,0.05)',
+                                    borderRadius: 8,
+                                    cursor: 'pointer',
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'space-between',
+                                    transition: 'background 0.2s'
+                                }}
+                                onMouseEnter={(e) => e.currentTarget.style.background = 'rgba(255,255,255,0.1)'}
+                                onMouseLeave={(e) => e.currentTarget.style.background = 'rgba(255,255,255,0.05)'}
+                            >
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                                    <DatabaseOutlined style={{ color: '#6366f1' }} />
+                                    <div>
+                                        <div style={{ fontSize: 13, fontWeight: 500, color: '#e0e0e0' }}>{h.database || 'Connection String'}</div>
+                                        <div style={{ fontSize: 11, color: '#888' }}>{h.host && h.user ? `${h.user}@${h.host}` : 'Saved connection'}</div>
+                                    </div>
+                                </div>
+                                <ThunderboltOutlined style={{ color: '#a5d6a7', fontSize: 12 }} />
+                            </div>
+                        ))}
+                    </div>
+                </Card>
+            )}
         </div>
     );
 }

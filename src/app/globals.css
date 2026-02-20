@@ -168,6 +168,39 @@ body {
   background: rgba(255, 255, 255, 0.05);
 }
 
+/* Sidebar Tabs */
+.sidebar-tabs {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.sidebar-tabs .ant-tabs-content-holder {
+  flex: 1;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.sidebar-tabs .ant-tabs-content {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+}
+
+.sidebar-tabs .ant-tabs-tabpane {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.tab-scroll-area {
+  flex: 1;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
 /* ===== Home Page ===== */
 .home-page {
   display: flex;

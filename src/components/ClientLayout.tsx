@@ -1,12 +1,38 @@
 'use client';
 
-import React from 'react';
-import { ConfigProvider, theme } from 'antd';
+import React, { useEffect, useState } from 'react';
+import { ConfigProvider, theme, Spin } from 'antd';
 import DashboardSidebar from '@/components/DashboardSidebar';
 import { useAppStore } from '@/store/useAppStore';
 
 export default function ClientLayout({ children }: { children: React.ReactNode }) {
-    const { sidebarCollapsed, isConnected } = useAppStore();
+    const { sidebarCollapsed, isConnected, connect, isConnecting } = useAppStore();
+    const [isAutoConnecting, setIsAutoConnecting] = useState(true);
+
+    useEffect(() => {
+        const autoConnect = async () => {
+            const savedConfig = localStorage.getItem('db_connection_config');
+            if (savedConfig && !isConnected) {
+                try {
+                    const config = JSON.parse(savedConfig);
+                    await connect(config);
+                } catch (error) {
+                    console.error('Auto-connect failed', error);
+                }
+            }
+            setIsAutoConnecting(false);
+        };
+
+        autoConnect();
+    }, [connect, isConnected]);
+
+    if (isAutoConnecting || isConnecting) {
+        return (
+            <div style={{ height: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#0f172a' }}>
+                <Spin size="large" />
+            </div>
+        );
+    }
 
     return (
         <ConfigProvider

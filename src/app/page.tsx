@@ -1,10 +1,10 @@
 'use client';
 
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import ConnectionForm from '@/components/ConnectionForm';
 import { useAppStore } from '@/store/useAppStore';
 import { useRouter } from 'next/navigation';
-import { useEffect } from 'react';
+import { Spin } from 'antd';
 
 export default function HomePage() {
   const { isConnected } = useAppStore();
@@ -17,7 +17,7 @@ export default function HomePage() {
   }, [isConnected, router]);
 
   if (isConnected) {
-    return null; // Giấu màn hình login ngay lập tức khi redirect
+    return null; // Will redirect
   }
 
   return (
