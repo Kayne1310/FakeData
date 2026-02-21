@@ -64,6 +64,7 @@ export interface ColumnConfig {
     customValues?: (string | number | boolean)[];
     joinDefinitionId?: string; // reference to JoinDefinition
     skip?: boolean; // skip nếu auto-increment
+    characterLimit?: number; // character limit for text generation
 }
 
 export interface TableGenerateConfig {
@@ -71,6 +72,7 @@ export interface TableGenerateConfig {
     schemaName: string;
     rowCount: number;
     columns: ColumnConfig[];
+    multiplier?: number; // ratio for dependent tables (e.g. 10 children per 1 parent)
 }
 
 export interface GenerateRequest {

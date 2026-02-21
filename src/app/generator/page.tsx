@@ -7,12 +7,14 @@ import { useAppStore } from '@/store/useAppStore';
 import SchemaExplorer from '@/components/SchemaExplorer';
 import TableConfig from '@/components/TableConfig';
 import DataPreview from '@/components/DataPreview';
+import HistoryModal from '@/components/HistoryModal';
 
 const { Title, Text } = Typography;
 
 export default function GeneratorPage() {
-    const { selectedTables, isGenerating, generationError, previewData, generatePreview, executeGeneration, joinDefinitions, isConnected } = useAppStore();
+    const { selectedTables, isGenerating, generationError, previewData, generatePreview, executeGeneration, joinDefinitions, isConnected, hasHistory } = useAppStore();
     const [showPreview, setShowPreview] = useState(false);
+    const [showHistory, setShowHistory] = useState(false);
     const [messageApi, contextHolder] = message.useMessage();
 
     const joinColumns = useMemo(() => {
@@ -52,9 +54,21 @@ export default function GeneratorPage() {
                 <div className="generator-right">
                     {selectedTables.length === 0 ? (
                         <div className="empty-state">
-                            <ThunderboltOutlined style={{ fontSize: 48, color: '#434343' }} />
                             <Title level={4} style={{ color: '#888', marginTop: 16 }}>Chọn bảng để cấu hình</Title>
                             <Text type="secondary">Tick chọn bảng từ Danh sách bảng bên trái để bắt đầu cấu hình dữ liệu giả</Text>
+                            {hasHistory && (
+                                <div style={{ marginTop: 24 }}>
+                                    <Button
+                                        type="dashed"
+                                        onClick={() => setShowHistory(true)}
+                                    >
+                                        Mở lịch sử cấu hình
+                                    </Button>
+                                    <div style={{ marginTop: 8 }}>
+                                        <Text type="secondary" style={{ fontSize: 12 }}>Tải lại thiết lập bảng và JOIN của lần chạy thành công gần nhất.</Text>
+                                    </div>
+                                </div>
+                            )}
                         </div>
                     ) : (
                         <>
@@ -103,6 +117,14 @@ export default function GeneratorPage() {
                                     Tạo dữ liệu & Insert
                                 </Button>
                             </Space>
+
+                            {hasHistory && (
+                                <div style={{ textAlign: 'center', marginTop: 16 }}>
+                                    <Button type="link" onClick={() => setShowHistory(true)}>
+                                        Xem lịch sử cấu hình trước đó
+                                    </Button>
+                                </div>
+                            )}
                         </>
                     )}
                 </div>
@@ -114,6 +136,11 @@ export default function GeneratorPage() {
                 data={previewData}
                 loading={isGenerating}
                 joinColumns={joinColumns}
+            />
+
+            <HistoryModal
+                open={showHistory}
+                onClose={() => setShowHistory(false)}
             />
         </div>
     );

@@ -89,6 +89,8 @@ export const FAKER_CATEGORIES: Record<string, { label: string; methods: { value:
         label: 'Số',
         methods: [
             { value: 'number.int', label: 'Số nguyên' },
+            { value: 'custom.smallInt', label: 'Số nguyên nhỏ (0-32767)' },
+            { value: 'custom.tinyInt', label: 'Số siêu nhỏ (0-255)' },
             { value: 'number.float', label: 'Số thập phân' },
             { value: 'number.bigInt', label: 'Số lớn (BigInt)' },
             { value: 'number.binary', label: 'Nhị phân' },
@@ -103,6 +105,8 @@ export const FAKER_CATEGORIES: Record<string, { label: string; methods: { value:
             { value: 'date.future', label: 'Ngày trong tương lai' },
             { value: 'date.recent', label: 'Ngày gần đây' },
             { value: 'date.soon', label: 'Ngày sắp tới' },
+            { value: 'custom.now', label: 'Ngày hiện tại (UTC)' },
+            { value: 'custom.nowVN', label: 'Ngày hiện tại (VN+07:00)' },
             { value: 'date.birthdate', label: 'Ngày sinh' },
             { value: 'date.anytime', label: 'Ngày bất kỳ' },
         ],
@@ -150,8 +154,9 @@ export const FAKER_CATEGORIES: Record<string, { label: string; methods: { value:
     'Boolean / Kiểu dữ liệu': {
         label: 'Boolean / Kiểu dữ liệu',
         methods: [
-            { value: 'datatype.boolean', label: 'True / False' },
-            { value: 'string.uuid', label: 'UUID' },
+            { value: 'datatype.boolean', label: 'True / False (Ngẫu nhiên)' },
+            { value: 'custom.true', label: 'Luôn luôn True' },
+            { value: 'custom.false', label: 'Luôn luôn False' },
         ],
     },
     'Hệ thống / File': {
@@ -200,7 +205,7 @@ export const FAKER_CATEGORIES: Record<string, { label: string; methods: { value:
             { value: 'custom.zero', label: 'Số 0' },
             { value: 'custom.true', label: 'True' },
             { value: 'custom.false', label: 'False' },
-            { value: 'custom.now', label: 'Thời gian hiện tại' },
+
         ],
     },
 };
@@ -281,8 +286,8 @@ export function suggestFakerType(columnName: string, dataType: string): string {
     if (name.includes('color') || name.includes('colour') || name.includes('mausac')) return 'color.human';
 
     // === Ngày tháng ===
-    if (name.includes('created') || name.includes('ngaytao') || name.includes('createdat')) return 'date.past';
-    if (name.includes('updated') || name.includes('ngaycapnhat') || name.includes('updatedat') || name.includes('modified')) return 'date.recent';
+    if (name.includes('created') || name.includes('ngaytao') || name.includes('createdat')) return 'custom.nowVN';
+    if (name.includes('updated') || name.includes('ngaycapnhat') || name.includes('updatedat') || name.includes('modified')) return 'custom.nowVN';
     if (name.includes('birth') || name.includes('dob') || name.includes('ngaysinh')) return 'date.birthdate';
     if (name.includes('expire') || name.includes('deadline') || name.includes('due') || name.includes('hansu') || name.includes('hethan')) return 'date.future';
     if (name.includes('date') || name.includes('ngay')) return 'date.past';
@@ -292,11 +297,13 @@ export function suggestFakerType(columnName: string, dataType: string): string {
 
     // === Type-based fallback ===
     if (type.includes('uniqueidentifier') || type.includes('uuid')) return 'string.uuid';
-    if (type.includes('bit')) return 'datatype.boolean';
-    if (type.includes('int') || type.includes('bigint') || type.includes('smallint') || type.includes('tinyint')) return 'number.int';
-    if (type.includes('float') || type.includes('double') || type.includes('decimal') || type.includes('numeric') || type.includes('real') || type.includes('money')) return 'number.float';
-    if (type.includes('bool')) return 'datatype.boolean';
-    if (type.includes('date') || type.includes('time') || type.includes('timestamp') || type.includes('datetime')) return 'date.past';
+    // === Số / Khác ===
+    if (type.includes('tinyint')) return 'custom.tinyInt';
+    if (type.includes('smallint')) return 'custom.smallInt';
+    if (type.includes('int') || type.includes('long') || type.includes('bigint')) return 'number.int';
+    if (type.includes('float') || type.includes('decimal') || type.includes('numeric') || type.includes('double') || type.includes('money') || type.includes('real')) return 'number.float';
+    if (type.includes('bool') || type.includes('bit')) return 'datatype.boolean';
+    if (type.includes('date') || type.includes('time') || type.includes('timestamp') || type.includes('datetime') || type.includes('timestamp')) return 'custom.nowVN';
     if (type.includes('text') || type.includes('ntext') || type.includes('clob')) return 'lorem.paragraph';
     if (type.includes('char') || type.includes('varchar') || type.includes('nvarchar') || type.includes('nchar')) return 'lorem.word';
     if (type.includes('binary') || type.includes('varbinary') || type.includes('blob') || type.includes('image')) return 'string.alphanumeric';

@@ -29,6 +29,9 @@ interface AppState {
     // Monitor
     monitorData: MonitorData | null;
 
+    // History
+    hasHistory: boolean;
+
     // Sidebar
     sidebarCollapsed: boolean;
     activeTab: 'connection' | 'generator';
@@ -49,6 +52,9 @@ interface AppState {
     setSidebarCollapsed: (collapsed: boolean) => void;
     setActiveTab: (tab: 'connection' | 'generator') => void;
     fetchTableData: (tableName: string, columns?: string[]) => Promise<Record<string, unknown>[]>;
+    saveHistory: () => void;
+    loadHistory: (id?: string) => void;
+    checkHistory: () => void;
 }
 
 export const useAppStore = create<AppState>((set, get) => ({
@@ -67,6 +73,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     previewData: null,
     tableDataCache: new Map(),
     monitorData: null,
+    hasHistory: false,
     sidebarCollapsed: false,
     activeTab: 'connection',
 
@@ -82,8 +89,9 @@ export const useAppStore = create<AppState>((set, get) => ({
             const data = await res.json();
             if (!data.success) throw new Error(data.error);
             set({ isConnected: true, connectionConfig: config, isConnecting: false, activeTab: 'generator' });
-            // Auto-load schema
+            // Auto-load schema and check history
             get().loadSchema();
+            get().checkHistory();
         } catch (error) {
             set({ isConnecting: false, connectionError: error instanceof Error ? error.message : 'Connection failed' });
         }
@@ -106,7 +114,15 @@ export const useAppStore = create<AppState>((set, get) => ({
         try {
             const res = await fetch('/api/db/schema');
             const data = await res.json();
-            if (!data.success) throw new Error(data.error);
+            if (!data.success) {
+                if (data.error === 'Not connected to database' && get().connectionConfig) {
+                    await get().connect(get().connectionConfig!);
+                    if (get().isConnected) {
+                        return get().loadSchema(); // retry
+                    }
+                }
+                throw new Error(data.error);
+            }
             set({ schema: data.data, isLoadingSchema: false });
         } catch (error) {
             console.error('Failed to load schema:', error);
@@ -196,7 +212,15 @@ export const useAppStore = create<AppState>((set, get) => ({
                 body: JSON.stringify({ tables, joinDefinitions, preview: true }),
             });
             const data = await res.json();
-            if (!data.success) throw new Error(data.error);
+            if (!data.success) {
+                if (data.error === 'Not connected to database' && get().connectionConfig) {
+                    await get().connect(get().connectionConfig!);
+                    if (get().isConnected) {
+                        return get().generatePreview(); // retry
+                    }
+                }
+                throw new Error(data.error);
+            }
             set({ previewData: data.data, isGenerating: false });
         } catch (error) {
             set({ isGenerating: false, generationError: error instanceof Error ? error.message : 'Preview failed' });
@@ -214,8 +238,13 @@ export const useAppStore = create<AppState>((set, get) => ({
                 body: JSON.stringify({ tables, joinDefinitions }),
             });
             const data = await res.json();
-            if (!data.success) throw new Error(data.error);
+            if (!data.success) {
+                // Reverted auto-retry logic per user request
+                throw new Error(data.error);
+            }
             set({ isGenerating: false });
+            // Save history upon success
+            get().saveHistory();
             // Refresh monitor
             get().loadMonitor();
         } catch (error) {
@@ -249,7 +278,15 @@ export const useAppStore = create<AppState>((set, get) => ({
             body: JSON.stringify({ tableName, columns, limit: 100 }),
         });
         const data = await res.json();
-        if (!data.success) throw new Error(data.error);
+        if (!data.success) {
+            if (data.error === 'Not connected to database' && get().connectionConfig) {
+                await get().connect(get().connectionConfig!);
+                if (get().isConnected) {
+                    return get().fetchTableData(tableName, columns); // retry
+                }
+            }
+            throw new Error(data.error);
+        }
 
         // Store in cache
         const newCache = new Map(get().tableDataCache);
@@ -257,5 +294,127 @@ export const useAppStore = create<AppState>((set, get) => ({
         set({ tableDataCache: newCache });
 
         return data.data;
+    },
+
+    // === History ===
+    saveHistory: () => {
+        const { connectionConfig, selectedTables, tableConfigs, joinDefinitions } = get();
+        if (!connectionConfig) return;
+
+        // Save config scoped to the current DB connection string/host+db
+        const dbKey = connectionConfig.host + '_' + connectionConfig.database;
+        const historyKey = `fake_data_history_${dbKey}`;
+
+        try {
+            const currentHistoryStr = localStorage.getItem(historyKey);
+            let historyArray: any[] = [];
+            if (currentHistoryStr) {
+                historyArray = JSON.parse(currentHistoryStr);
+                if (!Array.isArray(historyArray)) {
+                    historyArray = [historyArray]; // migrate old single object to array
+                }
+            }
+
+            const timestamp = Date.now();
+            const dateStr = new Date(timestamp).toLocaleString('vi-VN');
+
+            const payload = {
+                id: timestamp.toString(),
+                name: `Cấu hình ${dateStr}`,
+                timestamp,
+                connectionConfig,
+                selectedTables,
+                tableConfigs: Array.from(tableConfigs.entries()),
+                joinDefinitions
+            };
+
+            historyArray.push(payload);
+            // Keep at most 20 recent configs to save space
+            if (historyArray.length > 20) {
+                historyArray.shift();
+            }
+
+            localStorage.setItem(historyKey, JSON.stringify(historyArray));
+            set({ hasHistory: true });
+        } catch (error) {
+            console.error('Failed to save history to localStorage', error);
+        }
+    },
+
+    loadHistory: (id?: string) => {
+        let historyStr: string | null = null;
+        let dbKeyMatch: string | null = null;
+        const { connectionConfig } = get();
+
+        // 1. Target specific connection scope if available
+        if (connectionConfig) {
+            dbKeyMatch = connectionConfig.host + '_' + connectionConfig.database;
+            const historyKey = `fake_data_history_${dbKeyMatch}`;
+            historyStr = localStorage.getItem(historyKey);
+        } else {
+            // Try to find ANY history key if disconnected
+            for (let i = 0; i < localStorage.length; i++) {
+                const key = localStorage.key(i);
+                if (key && key.startsWith('fake_data_history_')) {
+                    historyStr = localStorage.getItem(key);
+                    break;
+                }
+            }
+        }
+
+        if (!historyStr) return;
+
+        try {
+            let historyArray = JSON.parse(historyStr);
+            if (!Array.isArray(historyArray)) {
+                historyArray = [historyArray]; // normalize old structure
+            }
+
+            if (historyArray.length === 0) return;
+
+            // Load specific ID, or the latest (last) item if no ID passed
+            let payload = id ? historyArray.find((h: any) => h.id === id) : historyArray[historyArray.length - 1];
+
+            if (!payload) return;
+
+            // If we are currently disconnected (e.g. page reload), try to reconnect silently first
+            if (!get().isConnected && payload.connectionConfig) {
+                get().connect(payload.connectionConfig).catch(e => console.error('Silent reconnect failed:', e));
+            }
+
+            set({
+                selectedTables: payload.selectedTables || [],
+                tableConfigs: new Map(payload.tableConfigs || []),
+                joinDefinitions: payload.joinDefinitions || []
+            });
+        } catch (error) {
+            console.error('Failed to load history from localStorage', error);
+        }
+    },
+
+    checkHistory: () => {
+        const { connectionConfig } = get();
+        if (connectionConfig) {
+            const historyKey = `fake_data_history_${connectionConfig.host}_${connectionConfig.database}`;
+            const str = localStorage.getItem(historyKey);
+            if (str) {
+                try {
+                    const arr = JSON.parse(str);
+                    set({ hasHistory: Array.isArray(arr) ? arr.length > 0 : !!arr });
+                    return;
+                } catch { /* ignore */ }
+            }
+        }
+
+        // Fallback search
+        let found = false;
+        for (let i = 0; i < localStorage.length; i++) {
+            const key = localStorage.key(i);
+            if (key && key.startsWith('fake_data_history_')) {
+                found = true;
+                break;
+            }
+        }
+        set({ hasHistory: found });
     },
 }));

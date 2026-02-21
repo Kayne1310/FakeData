@@ -4,37 +4,53 @@ import mysql from 'mysql2/promise';
 import { DatabaseConfig, DatabaseType, PoolStats } from '@/types/database';
 import { logQuery } from './query-logger';
 
-// Global connection state
-let currentConfig: DatabaseConfig | null = null;
-let mssqlPool: sql.ConnectionPool | null = null;
-let pgPool: PgPool | null = null;
-let mysqlPool: mysql.Pool | null = null;
+// Ensure singleton behavior in Next.js development (HMR)
+const globalDb = global as unknown as {
+    __fakeDataState: {
+        config: DatabaseConfig | null;
+        mssql: sql.ConnectionPool | null;
+        pg: PgPool | null;
+        mysql: mysql.Pool | null;
+    }
+};
+
+if (!globalDb.__fakeDataState) {
+    globalDb.__fakeDataState = {
+        config: null,
+        mssql: null,
+        pg: null,
+        mysql: null
+    };
+}
 
 export function getCurrentConfig(): DatabaseConfig | null {
-    return currentConfig;
+    return globalDb.__fakeDataState.config;
 }
 
 export function isConnected(): boolean {
-    if (!currentConfig) return false;
-    switch (currentConfig.type) {
-        case 'mssql': return mssqlPool?.connected ?? false;
-        case 'postgresql': return pgPool !== null;
-        case 'mysql': return mysqlPool !== null;
+    const state = globalDb.__fakeDataState;
+    if (!state.config) return false;
+    switch (state.config.type) {
+        case 'mssql': return state.mssql?.connected ?? false;
+        case 'postgresql': return state.pg !== null;
+        case 'mysql': return state.mysql !== null;
         default: return false;
     }
 }
 
 export async function connectToDatabase(config: DatabaseConfig): Promise<void> {
+    const state = globalDb.__fakeDataState;
+
     // Close existing connections first
     await disconnect();
-    currentConfig = config;
+    state.config = config;
 
     switch (config.type) {
         case 'mssql': {
             if (config.useConnectionString && config.connectionString) {
-                mssqlPool = new sql.ConnectionPool(config.connectionString);
+                state.mssql = new sql.ConnectionPool(config.connectionString);
             } else {
-                mssqlPool = new sql.ConnectionPool({
+                state.mssql = new sql.ConnectionPool({
                     server: config.host,
                     port: config.port,
                     user: config.user,
@@ -43,7 +59,7 @@ export async function connectToDatabase(config: DatabaseConfig): Promise<void> {
                     options: { encrypt: false, trustServerCertificate: true },
                 });
             }
-            await mssqlPool.connect();
+            await state.mssql.connect();
             break;
         }
         case 'postgresql': {
@@ -56,17 +72,17 @@ export async function connectToDatabase(config: DatabaseConfig): Promise<void> {
                     password: config.password,
                     database: config.database,
                 };
-            pgPool = new PgPool(connConfig);
+            state.pg = new PgPool(connConfig);
             // Test connection
-            const client = await pgPool.connect();
+            const client = await state.pg.connect();
             client.release();
             break;
         }
         case 'mysql': {
             if (config.useConnectionString && config.connectionString) {
-                mysqlPool = mysql.createPool(config.connectionString);
+                state.mysql = mysql.createPool(config.connectionString);
             } else {
-                mysqlPool = mysql.createPool({
+                state.mysql = mysql.createPool({
                     host: config.host,
                     port: config.port,
                     user: config.user,
@@ -77,7 +93,7 @@ export async function connectToDatabase(config: DatabaseConfig): Promise<void> {
                 });
             }
             // Test connection
-            const conn = await mysqlPool.getConnection();
+            const conn = await state.mysql.getConnection();
             conn.release();
             break;
         }
@@ -85,43 +101,45 @@ export async function connectToDatabase(config: DatabaseConfig): Promise<void> {
 }
 
 export async function disconnect(): Promise<void> {
+    const state = globalDb.__fakeDataState;
     try {
-        if (mssqlPool) { await mssqlPool.close(); mssqlPool = null; }
-        if (pgPool) { await pgPool.end(); pgPool = null; }
-        if (mysqlPool) { await mysqlPool.end(); mysqlPool = null; }
-        currentConfig = null;
+        if (state.mssql) { await state.mssql.close(); state.mssql = null; }
+        if (state.pg) { await state.pg.end(); state.pg = null; }
+        if (state.mysql) { await state.mysql.end(); state.mysql = null; }
+        state.config = null;
     } catch { /* ignore */ }
 }
 
 export async function executeQuery(sqlText: string, tableName: string = 'unknown'): Promise<{ rows: Record<string, unknown>[]; rowsAffected: number }> {
-    if (!currentConfig) throw new Error('Not connected to any database');
+    const state = globalDb.__fakeDataState;
+    if (!state.config) throw new Error('Not connected to any database');
 
     const startTime = Date.now();
     try {
         let result: { rows: Record<string, unknown>[]; rowsAffected: number };
 
-        switch (currentConfig.type) {
+        switch (state.config.type) {
             case 'mssql': {
-                if (!mssqlPool) throw new Error('MSSQL pool not initialized');
-                const res = await mssqlPool.request().query(sqlText);
+                if (!state.mssql) throw new Error('MSSQL pool not initialized');
+                const res = await state.mssql.request().query(sqlText);
                 result = { rows: res.recordset || [], rowsAffected: res.rowsAffected?.[0] ?? 0 };
                 break;
             }
             case 'postgresql': {
-                if (!pgPool) throw new Error('PostgreSQL pool not initialized');
-                const res = await pgPool.query(sqlText);
+                if (!state.pg) throw new Error('PostgreSQL pool not initialized');
+                const res = await state.pg.query(sqlText);
                 result = { rows: res.rows || [], rowsAffected: res.rowCount ?? 0 };
                 break;
             }
             case 'mysql': {
-                if (!mysqlPool) throw new Error('MySQL pool not initialized');
-                const [rows] = await mysqlPool.query(sqlText);
+                if (!state.mysql) throw new Error('MySQL pool not initialized');
+                const [rows] = await state.mysql.query(sqlText);
                 const arr = Array.isArray(rows) ? rows as Record<string, unknown>[] : [];
                 result = { rows: arr, rowsAffected: arr.length };
                 break;
             }
             default:
-                throw new Error(`Unsupported database type: ${currentConfig.type}`);
+                throw new Error(`Unsupported database type: ${state.config.type}`);
         }
 
         logQuery({
@@ -148,30 +166,31 @@ export async function executeQuery(sqlText: string, tableName: string = 'unknown
 }
 
 export function getPoolStats(): PoolStats {
-    if (!currentConfig) return { active: 0, idle: 0, total: 0, waiting: 0 };
+    const state = globalDb.__fakeDataState;
+    if (!state.config) return { active: 0, idle: 0, total: 0, waiting: 0 };
 
-    switch (currentConfig.type) {
+    switch (state.config.type) {
         case 'mssql': {
-            if (!mssqlPool) return { active: 0, idle: 0, total: 0, waiting: 0 };
+            if (!state.mssql) return { active: 0, idle: 0, total: 0, waiting: 0 };
             return {
-                active: (mssqlPool as unknown as { _acquiredConnections?: { length: number } })._acquiredConnections?.length ?? 0,
-                idle: (mssqlPool as unknown as { _freeConnections?: { length: number } })._freeConnections?.length ?? 0,
-                total: mssqlPool.size ?? 0,
+                active: (state.mssql as unknown as { _acquiredConnections?: { length: number } })._acquiredConnections?.length ?? 0,
+                idle: (state.mssql as unknown as { _freeConnections?: { length: number } })._freeConnections?.length ?? 0,
+                total: state.mssql.size ?? 0,
                 waiting: 0,
             };
         }
         case 'postgresql': {
-            if (!pgPool) return { active: 0, idle: 0, total: 0, waiting: 0 };
+            if (!state.pg) return { active: 0, idle: 0, total: 0, waiting: 0 };
             return {
-                active: pgPool.totalCount - pgPool.idleCount,
-                idle: pgPool.idleCount,
-                total: pgPool.totalCount,
-                waiting: pgPool.waitingCount,
+                active: state.pg.totalCount - state.pg.idleCount,
+                idle: state.pg.idleCount,
+                total: state.pg.totalCount,
+                waiting: state.pg.waitingCount,
             };
         }
         case 'mysql': {
-            if (!mysqlPool) return { active: 0, idle: 0, total: 0, waiting: 0 };
-            const pool = mysqlPool.pool;
+            if (!state.mysql) return { active: 0, idle: 0, total: 0, waiting: 0 };
+            const pool = state.mysql.pool;
             return {
                 active: (pool as unknown as { _allConnections?: { length: number } })?._allConnections?.length ?? 0,
                 idle: (pool as unknown as { _freeConnections?: { length: number } })?._freeConnections?.length ?? 0,

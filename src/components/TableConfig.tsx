@@ -12,6 +12,88 @@ const { Text } = Typography;
 // Memoized faker options — computed once at module level
 const MEMOIZED_FAKER_OPTIONS = FAKER_TYPE_GROUPED_OPTIONS;
 
+// Custom Debounced Input to prevent store updates on every keystroke
+function DebouncedInputNumber({
+    value: initialValue,
+    onChange,
+    ...props
+}: {
+    value?: number;
+    onChange: (value: number | null) => void;
+    [key: string]: unknown
+}) {
+    const [value, setValue] = useState(initialValue);
+
+    useEffect(() => {
+        setValue(initialValue);
+    }, [initialValue]);
+
+    return (
+        <InputNumber
+            {...props}
+            value={value}
+            onChange={(v) => setValue(v as number | undefined)}
+            onBlur={() => {
+                if (value !== initialValue) {
+                    onChange(value ?? null);
+                }
+            }}
+            onPressEnter={() => {
+                if (value !== initialValue) {
+                    onChange(value ?? null);
+                }
+            }}
+        />
+    );
+}
+
+function DebouncedSwitch({
+    checked: initialChecked,
+    onChange,
+    ...props
+}: {
+    checked?: boolean;
+    onChange: (checked: boolean) => void;
+    [key: string]: unknown
+}) {
+    const [checked, setChecked] = useState(initialChecked);
+
+    useEffect(() => {
+        setChecked(initialChecked);
+    }, [initialChecked]);
+
+    const handleChange = (newChecked: boolean) => {
+        setChecked(newChecked);
+        // Dispatch to store asynchronously to let UI switch immediately
+        setTimeout(() => onChange(newChecked), 50);
+    };
+
+    return <Switch {...props} checked={checked} onChange={handleChange} />;
+}
+
+function DebouncedSelect({
+    value: initialValue,
+    onChange,
+    ...props
+}: {
+    value?: string;
+    onChange: (value: string) => void;
+    [key: string]: unknown
+}) {
+    const [value, setValue] = useState(initialValue);
+
+    useEffect(() => {
+        setValue(initialValue);
+    }, [initialValue]);
+
+    const handleChange = (newValue: string) => {
+        setValue(newValue);
+        setTimeout(() => onChange(newValue), 50);
+    };
+
+    return <Select {...props} value={value} onChange={handleChange} />;
+}
+
 interface TableConfigProps {
     tableName: string;
 }
@@ -29,6 +111,10 @@ function TableConfig({ tableName }: TableConfigProps) {
     const addJoinDefinition = useAppStore((s) => s.addJoinDefinition);
     const removeJoinDefinition = useAppStore((s) => s.removeJoinDefinition);
     const fetchTableData = useAppStore((s) => s.fetchTableData);
+
+    const hasGenerateJoin = useMemo(() => {
+        return joinDefinitions.some(jd => jd.fromTable === tableName && jd.mode === 'generate');
+    }, [joinDefinitions, tableName]);
 
     const tableInfo = useMemo(
         () => schema?.tables.find((t: { name: string }) => t.name === tableName),
@@ -114,12 +200,13 @@ function TableConfig({ tableName }: TableConfigProps) {
 
     // ======= Custom Values =======
     const openCustomModal = useCallback((columnName: string) => {
-        const colConfig = config?.columns.find(c => c.columnName === columnName);
+        const currentConfig = useAppStore.getState().tableConfigs.get(tableName);
+        const colConfig = currentConfig?.columns.find(c => c.columnName === columnName);
         const existing = colConfig?.customValues?.map(v => String(v)) || [];
         setCustomColumn(columnName);
         setCustomValues(existing);
         setCustomModalOpen(true);
-    }, [config]);
+    }, [tableName]);
 
     const handleSaveCustom = useCallback(() => {
         if (!customColumn) return;
@@ -155,12 +242,12 @@ function TableConfig({ tableName }: TableConfigProps) {
 
     if (!config || !tableInfo) return null;
 
-    const columns = [
+    const columns = useMemo(() => [
         {
             title: 'Cột',
             dataIndex: 'columnName',
             key: 'columnName',
-            width: 150,
+            width: 170,
             render: (name: string) => {
                 const col = tableInfo.columns.find((c: { name: string }) => c.name === name);
                 return (
@@ -170,6 +257,33 @@ function TableConfig({ tableName }: TableConfigProps) {
                     </span>
                 );
             },
+        },
+        {
+            title: 'Giới hạn',
+            dataIndex: 'characterLimit',
+            key: 'characterLimit',
+            width: 90,
+            render: (val: number | undefined, record: { columnName: string; skip?: boolean; customValues?: (string | number | boolean)[], fakerType?: string }) => {
+                const isStringOrText = record.fakerType?.includes('lorem') || record.fakerType?.includes('string') || record.fakerType?.includes('person') || record.fakerType?.includes('company');
+                const hasJoin = getJoinForColumn(record.columnName);
+                const hasCustom = record.customValues && record.customValues.length > 0;
+
+                if (record.skip || hasJoin || hasCustom || !isStringOrText) return null;
+
+                return (
+                    <Tooltip title="Giới hạn số ký tự random (ví dụ nhập 6 sẽ random text tối đa 6 ký tự)">
+                        <DebouncedInputNumber
+                            min={1}
+                            max={10000}
+                            value={val}
+                            onChange={(v) => updateColumnConfig(tableName, record.columnName, { characterLimit: v || undefined })}
+                            size="small"
+                            placeholder="Ký tự"
+                            style={{ width: '100%' }}
+                        />
+                    </Tooltip>
+                );
+            }
         },
         {
             title: 'Kiểu dữ liệu giả',
@@ -220,14 +334,14 @@ function TableConfig({ tableName }: TableConfigProps) {
 
                 // Mặc định: faker dropdown
                 return (
-                    <Select
+                    <DebouncedSelect
                         value={val}
                         onChange={(v: string) => updateColumnConfig(tableName, record.columnName, { fakerType: v, customValues: undefined })}
                         options={MEMOIZED_FAKER_OPTIONS}
                         showSearch
                         style={{ width: '100%' }}
                         disabled={record.skip}
-                        filterOption={(input: string, option) =>
+                        filterOption={(input: string, option: { label?: string, value?: string } | undefined) =>
                             (option?.label ?? '').toString().toLowerCase().includes(input.toLowerCase())
                         }
                         size="small"
@@ -288,16 +402,23 @@ function TableConfig({ tableName }: TableConfigProps) {
             key: 'skip',
             width: 70,
             render: (val: boolean, record: { columnName: string }) => (
-                <Tooltip title={val ? 'Auto-increment, bỏ qua' : 'Bật/tắt bỏ qua'}>
-                    <Switch
-                        checked={val}
-                        size="small"
-                        onChange={(checked: boolean) => updateColumnConfig(tableName, record.columnName, { skip: checked })}
-                    />
-                </Tooltip>
+                <DebouncedSwitch
+                    checked={val}
+                    size="small"
+                    onChange={(checked: boolean) => updateColumnConfig(tableName, record.columnName, { skip: checked })}
+                />
             ),
         },
-    ];
+    ], [
+        tableInfo,
+        tableName,
+        getJoinForColumn,
+        updateColumnConfig,
+        handleRemoveJoin,
+        openCustomModal,
+        handleRemoveCustom,
+        openJoinModal
+    ]);
 
     return (
         <>
@@ -310,17 +431,38 @@ function TableConfig({ tableName }: TableConfigProps) {
                     </span>
                 }
                 extra={
-                    <span className="row-count-config">
-                        <Text type="secondary" style={{ marginRight: 8 }}>Số dòng:</Text>
-                        <InputNumber
-                            min={1}
-                            max={10000}
-                            value={config.rowCount}
-                            onChange={(v) => updateTableConfig(tableName, { rowCount: v || 10 })}
-                            size="small"
-                            style={{ width: 100 }}
-                        />
-                    </span>
+                    <div style={{ display: 'flex', gap: 16, alignItems: 'center' }}>
+                        {hasGenerateJoin && (
+                            <span className="multiplier-config">
+                                <Tooltip title="Mỗi Row của bảng Parent sẽ sinh ra tương ứng N Row ở bảng này.">
+                                    <Text type="secondary" style={{ marginRight: 8 }}>Hệ số nhân:</Text>
+                                </Tooltip>
+                                <DebouncedInputNumber
+                                    min={1}
+                                    max={1000}
+                                    value={config.multiplier}
+                                    onChange={(v) => updateTableConfig(tableName, { multiplier: v || undefined })}
+                                    size="small"
+                                    placeholder="Tùy chọn"
+                                    style={{ width: 100 }}
+                                />
+                            </span>
+                        )}
+                        <span className="row-count-config">
+                            <Tooltip title={hasGenerateJoin && config.multiplier ? "Số dòng sẽ được tính tự động: [Dòng bảng cha] x [Hệ số nhân]" : ""}>
+                                <Text type="secondary" style={{ marginRight: 8 }}>Số dòng Base:</Text>
+                                <DebouncedInputNumber
+                                    min={1}
+                                    max={10000}
+                                    value={config.rowCount}
+                                    onChange={(v) => updateTableConfig(tableName, { rowCount: v || 10 })}
+                                    size="small"
+                                    style={{ width: 100 }}
+                                    disabled={hasGenerateJoin && config.multiplier !== undefined && config.multiplier > 0}
+                                />
+                            </Tooltip>
+                        </span>
+                    </div>
                 }
                 size="small"
                 bordered={false}
@@ -550,6 +692,13 @@ function TableConfig({ tableName }: TableConfigProps) {
                     tokenSeparators={[',']}
                     open={false}
                     suffixIcon={null}
+                    onInputKeyDown={(e) => {
+                        // If user presses Enter and the input is empty (no pending text to tokenize), save the modal
+                        if (e.key === 'Enter' && !(e.target as HTMLInputElement).value) {
+                            e.preventDefault();
+                            handleSaveCustom();
+                        }
+                    }}
                 />
 
                 {customValues.length > 0 && (
