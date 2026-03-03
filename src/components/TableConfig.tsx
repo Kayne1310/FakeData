@@ -1,11 +1,12 @@
 'use client';
 
-import React, { useState, useEffect, useMemo, useCallback, memo } from 'react';
-import { Card, InputNumber, Select, Switch, Table, Tag, Tooltip, Typography, Button, Modal, Space, Alert, Radio } from 'antd';
-import { SettingOutlined, LinkOutlined, DeleteOutlined, EditOutlined, PlusOutlined, ThunderboltOutlined } from '@ant-design/icons';
+import React, { useState, useEffect, useMemo, useCallback, memo, useRef } from 'react';
+import { Card, InputNumber, Select, Switch, Table, Tag, Tooltip, Typography, Button, Modal, Space, Alert, Radio, message } from 'antd';
+import { SettingOutlined, LinkOutlined, DeleteOutlined, EditOutlined, PlusOutlined, ThunderboltOutlined, FileExcelOutlined } from '@ant-design/icons';
 import { useAppStore } from '@/store/useAppStore';
 import { FAKER_TYPE_GROUPED_OPTIONS } from '@/lib/faker-types';
 import { JoinDefinition } from '@/types/database';
+import * as XLSX from 'xlsx';
 
 const { Text } = Typography;
 
@@ -135,6 +136,42 @@ function TableConfig({ tableName }: TableConfigProps) {
     const [customModalOpen, setCustomModalOpen] = useState(false);
     const [customColumn, setCustomColumn] = useState<string>('');
     const [customValues, setCustomValues] = useState<string[]>([]);
+    const [customUnique, setCustomUnique] = useState(false);
+    const excelInputRef = useRef<HTMLInputElement>(null);
+
+    const handleExcelImport = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = (evt) => {
+            try {
+                const data = evt.target?.result;
+                const workbook = XLSX.read(data, { type: 'array' });
+                const sheetName = workbook.SheetNames[0];
+                const sheet = workbook.Sheets[sheetName];
+                const rows = XLSX.utils.sheet_to_json<(string | number)[]>(sheet, { header: 1 });
+                const values = rows
+                    .map((row) => row[0])
+                    .filter((v) => v !== undefined && v !== null && String(v).trim() !== '')
+                    .map((v) => String(v).trim());
+                if (values.length === 0) {
+                    message.warning('Không tìm thấy dữ liệu ở cột đầu tiên của Sheet 1.');
+                } else {
+                    setCustomValues((prev) => {
+                        const merged = Array.from(new Set([...prev, ...values]));
+                        return merged;
+                    });
+                    message.success(`Đã import ${values.length} giá trị từ Excel.`);
+                }
+            } catch {
+                message.error('Không thể đọc file Excel. Vui lòng kiểm tra định dạng file.');
+            } finally {
+                // Reset input để có thể chọn lại cùng file
+                if (excelInputRef.current) excelInputRef.current.value = '';
+            }
+        };
+        reader.readAsArrayBuffer(file);
+    }, []);
 
     const allTables = useMemo(() => schema?.tables || [], [schema]);
 
@@ -205,6 +242,7 @@ function TableConfig({ tableName }: TableConfigProps) {
         const existing = colConfig?.customValues?.map(v => String(v)) || [];
         setCustomColumn(columnName);
         setCustomValues(existing);
+        setCustomUnique(colConfig?.uniqueCustomValues ?? false);
         setCustomModalOpen(true);
     }, [tableName]);
 
@@ -217,21 +255,24 @@ function TableConfig({ tableName }: TableConfigProps) {
                     const num = Number(v);
                     return isNaN(num) ? v : num;
                 }),
+                uniqueCustomValues: customUnique,
                 joinDefinitionId: undefined,
             });
         } else {
             updateColumnConfig(tableName, customColumn, {
                 fakerType: 'lorem.word',
                 customValues: undefined,
+                uniqueCustomValues: false,
             });
         }
         setCustomModalOpen(false);
-    }, [customColumn, customValues, updateColumnConfig, tableName]);
+    }, [customColumn, customValues, customUnique, updateColumnConfig, tableName]);
 
     const handleRemoveCustom = useCallback((columnName: string) => {
         updateColumnConfig(tableName, columnName, {
             fakerType: 'lorem.word',
             customValues: undefined,
+            uniqueCustomValues: false,
         });
     }, [updateColumnConfig, tableName]);
 
@@ -683,9 +724,33 @@ function TableConfig({ tableName }: TableConfigProps) {
                     style={{ marginBottom: 16 }}
                 />
 
+                {/* Excel import */}
+                <div style={{ marginBottom: 10 }}>
+                    <input
+                        ref={excelInputRef}
+                        type="file"
+                        accept=".xlsx,.xls,.csv"
+                        style={{ display: 'none' }}
+                        onChange={handleExcelImport}
+                    />
+                    <Button
+                        icon={<FileExcelOutlined />}
+                        onClick={() => excelInputRef.current?.click()}
+                        style={{ borderColor: '#52c41a', color: '#52c41a' }}
+                        size="small"
+                    >
+                        Import từ Excel (Sheet 1 · Cột 1)
+                    </Button>
+                    <Typography.Text type="secondary" style={{ marginLeft: 10, fontSize: 12 }}>
+                        Đọc toàn bộ dòng ở cột đầu tiên, Sheet đầu tiên
+                    </Typography.Text>
+                </div>
+
+                <div style={{ maxHeight: 120, overflowY: 'auto', border: '1px solid #d9d9d9', borderRadius: 6 }}>
                 <Select
                     mode="tags"
                     style={{ width: '100%' }}
+                    variant="borderless"
                     placeholder="Gõ giá trị + Enter (ví dụ: active, inactive, pending...)"
                     value={customValues}
                     onChange={(values: string[]) => setCustomValues(values)}
@@ -700,26 +765,22 @@ function TableConfig({ tableName }: TableConfigProps) {
                         }
                     }}
                 />
+                </div>
 
-                {customValues.length > 0 && (
-                    <div style={{ marginTop: 12 }}>
-                        <Text type="secondary" style={{ fontSize: 12 }}>
-                            {customValues.length} giá trị → Khi tạo fake data, mỗi dòng sẽ random 1 trong số này.
-                        </Text>
-                        <div style={{ marginTop: 8, display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-                            {customValues.map((v, i) => (
-                                <Tag
-                                    key={i}
-                                    color="cyan"
-                                    closable
-                                    onClose={() => setCustomValues(customValues.filter((_, idx) => idx !== i))}
-                                >
-                                    {v}
-                                </Tag>
-                            ))}
-                        </div>
-                    </div>
-                )}
+                {/* Unique toggle */}
+                <div style={{ marginTop: 12, display: 'flex', alignItems: 'center', gap: 10 }}>
+                    <Switch
+                        size="small"
+                        checked={customUnique}
+                        onChange={setCustomUnique}
+                    />
+                    <Text style={{ fontSize: 13 }}>Unique — mỗi bản ghi không trùng giá trị</Text>
+                    <Tooltip title="Khi bật, các dòng được tạo sẽ lần lượt lấy từng giá trị khác nhau (không lặp lại trong mỗi chu kỳ). Nếu số dòng > số giá trị thì bắt đầu chu kỳ mới.">
+                        <Text type="secondary" style={{ fontSize: 11, cursor: 'help' }}>(?)</Text>
+                    </Tooltip>
+                </div>
+
+       
             </Modal>
         </>
     );

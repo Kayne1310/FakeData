@@ -233,6 +233,14 @@ export async function generateFakeData(request: GenerateRequest): Promise<string
 
             // Generate rows
             const rows: unknown[][] = [];
+            // Build unique-value pools for columns that have uniqueCustomValues enabled
+            const uniquePools = new Map<string, { pool: (string | number | boolean)[]; idx: number }>();
+            for (const col of columnsToInsert) {
+                if (col.uniqueCustomValues && col.customValues && col.customValues.length > 0) {
+                    const shuffled = [...col.customValues].sort(() => Math.random() - 0.5);
+                    uniquePools.set(col.columnName, { pool: shuffled, idx: 0 });
+                }
+            }
             for (let ri = 0; ri < actualRowCount; ri++) {
                 const row: unknown[] = [];
                 for (const col of columnsToInsert) {
@@ -253,9 +261,18 @@ export async function generateFakeData(request: GenerateRequest): Promise<string
                             row.push(value);
                         }
                     } else if (col.customValues && col.customValues.length > 0) {
-                        // Random from custom values
-                        const idx = Math.floor(Math.random() * col.customValues.length);
-                        row.push(col.customValues[idx]);
+                        // Random from custom values (unique or normal)
+                        if (col.uniqueCustomValues) {
+                            const entry = uniquePools.get(col.columnName)!;
+                            if (entry.idx >= entry.pool.length) {
+                                entry.pool = [...col.customValues].sort(() => Math.random() - 0.5);
+                                entry.idx = 0;
+                            }
+                            row.push(entry.pool[entry.idx++]);
+                        } else {
+                            const idx = Math.floor(Math.random() * col.customValues.length);
+                            row.push(col.customValues[idx]);
+                        }
                     } else {
                         // Generate fake value
                         const tableCol = tableConfig.columns.find(tc => tc.columnName === col.columnName);
@@ -382,6 +399,15 @@ export function previewFakeData(request: GenerateRequest): Record<string, Record
         // Preview max 10 rows
         const previewCount = Math.min(targetRowCount, 10);
 
+        // Unique pools for preview
+        const previewUniquePools = new Map<string, { pool: (string | number | boolean)[]; idx: number }>();
+        for (const col of columnsToInsert) {
+            if (col.uniqueCustomValues && col.customValues && col.customValues.length > 0) {
+                const shuffled = [...col.customValues].sort(() => Math.random() - 0.5);
+                previewUniquePools.set(col.columnName, { pool: shuffled, idx: 0 });
+            }
+        }
+
         for (let ri = 0; ri < previewCount; ri++) {
             const row: Record<string, unknown> = {};
             for (const col of columnsToInsert) {
@@ -397,7 +423,16 @@ export function previewFakeData(request: GenerateRequest): Record<string, Record
                         row[col.columnName] = getJoinValue(joinDef, generatedValues);
                     }
                 } else if (col.customValues && col.customValues.length > 0) {
-                    row[col.columnName] = col.customValues[Math.floor(Math.random() * col.customValues.length)];
+                    if (col.uniqueCustomValues) {
+                        const entry = previewUniquePools.get(col.columnName)!;
+                        if (entry.idx >= entry.pool.length) {
+                            entry.pool = [...col.customValues].sort(() => Math.random() - 0.5);
+                            entry.idx = 0;
+                        }
+                        row[col.columnName] = entry.pool[entry.idx++];
+                    } else {
+                        row[col.columnName] = col.customValues[Math.floor(Math.random() * col.customValues.length)];
+                    }
                 } else {
                     const dataType = 'varchar';
                     const maxLen = col.characterLimit || null;

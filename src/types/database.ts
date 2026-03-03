@@ -62,6 +62,7 @@ export interface ColumnConfig {
     columnName: string;
     fakerType: string; // e.g. "person.firstName", "internet.email"
     customValues?: (string | number | boolean)[];
+    uniqueCustomValues?: boolean; // mỗi bản ghi không trùng giá trị trong danh sách
     joinDefinitionId?: string; // reference to JoinDefinition
     skip?: boolean; // skip nếu auto-increment
     characterLimit?: number; // character limit for text generation
