@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useCallback } from 'react';
-import { Typography, Tag, Tooltip, Badge, Progress, Button, Tabs, Modal, Table, Input, Space } from 'antd';
+import { Typography, Tag, Tooltip, Badge, Progress, Button, Tabs, Modal, Table, Input } from 'antd';
 import {
     DashboardOutlined,
     ApiOutlined,
@@ -13,6 +13,9 @@ import {
     SearchOutlined,
     ReloadOutlined,
     CloudServerOutlined,
+    InfoCircleOutlined,
+    ExpandAltOutlined,
+    LoadingOutlined,
 } from '@ant-design/icons';
 import { useAppStore } from '@/store/useAppStore';
 import { QueryLog } from '@/types/database';
@@ -41,7 +44,6 @@ export default function DashboardSidebar() {
 
     const pool = monitorData?.pool;
     const pendingTasks = monitorData?.pendingTasks || [];
-    const recentQueries = monitorData?.recentQueries;
 
     return (
         <div className="sidebar">
@@ -213,6 +215,30 @@ function QueryHistoryModal({ open, onClose }: { open: boolean, onClose: () => vo
     const [pageSize, setPageSize] = useState(10);
     const [searchText, setSearchText] = useState('');
 
+    // SQL detail modal state
+    const [sqlDetailOpen, setSqlDetailOpen] = useState(false);
+    const [sqlDetailContent, setSqlDetailContent] = useState('');
+    const [sqlDetailLoading, setSqlDetailLoading] = useState(false);
+    const [sqlDetailId, setSqlDetailId] = useState('');
+
+    const openSqlDetail = useCallback(async (id: string, fallbackSql: string) => {
+        setSqlDetailId(id);
+        setSqlDetailContent(fallbackSql);
+        setSqlDetailOpen(true);
+        setSqlDetailLoading(true);
+        try {
+            const res = await fetch(`/api/db/query/${id}`);
+            const json = await res.json();
+            if (json.success) {
+                setSqlDetailContent(json.data.sql);
+            }
+        } catch {
+            // giữ fallback nếu lỗi
+        } finally {
+            setSqlDetailLoading(false);
+        }
+    }, []);
+
     const fetchQueries = useCallback(async (p: number, ps: number, search: string) => {
         setLoading(true);
         try {
@@ -237,6 +263,7 @@ function QueryHistoryModal({ open, onClose }: { open: boolean, onClose: () => vo
     }, [open, page, pageSize, searchText, fetchQueries]);
 
     return (
+        <>
         <Modal
             title={<span><HistoryOutlined style={{ marginRight: 8 }} /> Lịch sử truy vấn</span>}
             open={open}
@@ -292,7 +319,7 @@ function QueryHistoryModal({ open, onClose }: { open: boolean, onClose: () => vo
                         title: 'Câu lệnh SQL',
                         dataIndex: 'sql',
                         key: 'sql',
-                        render: (val: string) => (
+                        render: (val: string, record: QueryLog) => (
                             <Text
                                 copyable
                                 style={{
@@ -304,6 +331,12 @@ function QueryHistoryModal({ open, onClose }: { open: boolean, onClose: () => vo
                                 }}
                             >
                                 {val.length > 200 ? val.substring(0, 200) + '...' : val}
+                                <Tooltip title="Xem full câu SQL">
+                                    <ExpandAltOutlined
+                                        style={{ marginLeft: 8, color: '#1890ff', cursor: 'pointer', flexShrink: 0 }}
+                                        onClick={() => openSqlDetail(record.id, val)}
+                                    />
+                                </Tooltip>
                             </Text>
                         ),
                     },
@@ -328,5 +361,46 @@ function QueryHistoryModal({ open, onClose }: { open: boolean, onClose: () => vo
                 ]}
             />
         </Modal>
-    );
+
+        {/* SQL Detail Modal */}
+        <Modal
+            title={
+                <span>
+                    <InfoCircleOutlined style={{ marginRight: 8, color: '#1890ff' }} />
+                    Full SQL — ID #{sqlDetailId}
+                    {sqlDetailLoading && <LoadingOutlined style={{ marginLeft: 10 }} />}
+                </span>
+            }
+            open={sqlDetailOpen}
+            onCancel={() => setSqlDetailOpen(false)}
+            footer={
+                <Button
+                    type="primary"
+                    onClick={() => navigator.clipboard.writeText(sqlDetailContent)}
+                >
+                    Copy SQL
+                </Button>
+            }
+            width={860}
+        >
+            <div style={{
+                background: '#1a1a1a',
+                borderRadius: 6,
+                padding: '12px 16px',
+                maxHeight: 520,
+                overflowY: 'auto',
+            }}>
+                <pre style={{
+                    margin: 0,
+                    fontFamily: 'monospace',
+                    fontSize: 12,
+                    color: '#a5d6a7',
+                    whiteSpace: 'pre-wrap',
+                    wordBreak: 'break-all',
+                }}>
+                    {sqlDetailLoading ? 'Đang tải...' : sqlDetailContent}
+                </pre>
+            </div>
+        </Modal>
+    </>);
 }

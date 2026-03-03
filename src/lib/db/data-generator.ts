@@ -2,9 +2,15 @@ import { faker } from '@faker-js/faker';
 import { GenerateRequest, JoinDefinition, TableGenerateConfig, TaskStatus } from '@/types/database';
 import { executeQuery, getCurrentConfig } from './connection';
 
-// In-memory task tracker
-const tasks: Map<string, TaskStatus> = new Map();
-let taskIdCounter = 0;
+// In-memory task tracker — dùng globalThis để tránh HMR reset
+const globalGen = global as unknown as {
+    __genTasks: Map<string, TaskStatus>;
+    __genTaskIdCounter: number;
+};
+if (!globalGen.__genTasks) globalGen.__genTasks = new Map();
+if (!globalGen.__genTaskIdCounter) globalGen.__genTaskIdCounter = 0;
+
+const tasks = globalGen.__genTasks;
 
 export function getTasks(): TaskStatus[] {
     return Array.from(tasks.values()).sort((a, b) =>
@@ -171,7 +177,7 @@ export async function generateFakeData(request: GenerateRequest): Promise<string
     const config = getCurrentConfig();
     if (!config) throw new Error('Not connected to database');
 
-    const taskId = String(++taskIdCounter);
+    const taskId = String(++globalGen.__genTaskIdCounter);
     const task: TaskStatus = {
         id: taskId,
         tableName: 'All Tables',

@@ -143,7 +143,7 @@ export async function executeQuery(sqlText: string, tableName: string = 'unknown
         }
 
         logQuery({
-            sql: sqlText.length > 500 ? sqlText.substring(0, 500) + '...' : sqlText,
+            sql: sqlText,
             tableName,
             duration: Date.now() - startTime,
             rowsAffected: result.rowsAffected,
@@ -154,7 +154,7 @@ export async function executeQuery(sqlText: string, tableName: string = 'unknown
     } catch (error) {
         const errMsg = error instanceof Error ? error.message : String(error);
         logQuery({
-            sql: sqlText.length > 500 ? sqlText.substring(0, 500) + '...' : sqlText,
+            sql: sqlText,
             tableName,
             duration: Date.now() - startTime,
             rowsAffected: 0,

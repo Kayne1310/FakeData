@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect, useMemo, useCallback, memo, useRef } from 'react';
 import { Card, InputNumber, Select, Switch, Table, Tag, Tooltip, Typography, Button, Modal, Space, Alert, Radio, message } from 'antd';
-import { SettingOutlined, LinkOutlined, DeleteOutlined, EditOutlined, PlusOutlined, ThunderboltOutlined, FileExcelOutlined } from '@ant-design/icons';
+import { SettingOutlined, LinkOutlined, DeleteOutlined, EditOutlined, PlusOutlined, ThunderboltOutlined, FileExcelOutlined, TableOutlined } from '@ant-design/icons';
 import { useAppStore } from '@/store/useAppStore';
 import { FAKER_TYPE_GROUPED_OPTIONS } from '@/lib/faker-types';
 import { JoinDefinition } from '@/types/database';
@@ -137,7 +137,31 @@ function TableConfig({ tableName }: TableConfigProps) {
     const [customColumn, setCustomColumn] = useState<string>('');
     const [customValues, setCustomValues] = useState<string[]>([]);
     const [customUnique, setCustomUnique] = useState(false);
+    const [loadingDbValues, setLoadingDbValues] = useState(false);
     const excelInputRef = useRef<HTMLInputElement>(null);
+
+    const handleLoadFromDb = useCallback(async () => {
+        if (!customColumn) return;
+        setLoadingDbValues(true);
+        try {
+            const rows = await fetchTableData(tableName, [customColumn]);
+            const values = rows
+                .map(r => r[customColumn])
+                .filter(v => v !== null && v !== undefined && String(v).trim() !== '')
+                .map(v => String(v).trim());
+            const distinct = Array.from(new Set(values));
+            if (distinct.length === 0) {
+                message.warning(`Cột "${customColumn}" trong bảng "${tableName}" chưa có dữ liệu.`);
+            } else {
+                setCustomValues(prev => Array.from(new Set([...prev, ...distinct])));
+                message.success(`Đã tải ${distinct.length} giá trị duy nhất từ bảng.`);
+            }
+        } catch {
+            message.error('Không thể tải dữ liệu từ bảng.');
+        } finally {
+            setLoadingDbValues(false);
+        }
+    }, [customColumn, tableName, fetchTableData]);
 
     const handleExcelImport = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
         const file = e.target.files?.[0];
@@ -175,13 +199,6 @@ function TableConfig({ tableName }: TableConfigProps) {
 
     const allTables = useMemo(() => schema?.tables || [], [schema]);
 
-    // Load target data when target table + column changes
-    useEffect(() => {
-        if (targetTable && targetColumn && joinMode !== 'generate') {
-            loadTargetData(targetTable, targetColumn);
-        }
-    }, [targetTable, targetColumn, joinMode]);
-
     const loadTargetData = useCallback(async (table: string, column: string) => {
         try {
             setLoadingData(true);
@@ -193,6 +210,13 @@ function TableConfig({ tableName }: TableConfigProps) {
             setLoadingData(false);
         }
     }, [fetchTableData]);
+
+    // Load target data when target table + column changes
+    useEffect(() => {
+        if (targetTable && targetColumn && joinMode !== 'generate') {
+            loadTargetData(targetTable, targetColumn);
+        }
+    }, [targetTable, targetColumn, joinMode, loadTargetData]);
 
     // ======= JOIN =======
     const openJoinModal = useCallback((columnName: string) => {
@@ -281,8 +305,6 @@ function TableConfig({ tableName }: TableConfigProps) {
         [allTables, targetTable]
     );
 
-    if (!config || !tableInfo) return null;
-
     const columns = useMemo(() => [
         {
             title: 'Cột',
@@ -290,7 +312,7 @@ function TableConfig({ tableName }: TableConfigProps) {
             key: 'columnName',
             width: 170,
             render: (name: string) => {
-                const col = tableInfo.columns.find((c: { name: string }) => c.name === name);
+                const col = tableInfo?.columns.find((c: { name: string }) => c.name === name);
                 return (
                     <span>
                         <Text strong>{name}</Text>
@@ -460,6 +482,8 @@ function TableConfig({ tableName }: TableConfigProps) {
         handleRemoveCustom,
         openJoinModal
     ]);
+
+    if (!config || !tableInfo) return null;
 
     return (
         <>
@@ -724,8 +748,8 @@ function TableConfig({ tableName }: TableConfigProps) {
                     style={{ marginBottom: 16 }}
                 />
 
-                {/* Excel import */}
-                <div style={{ marginBottom: 10 }}>
+                {/* Excel import + Load from DB */}
+                <div style={{ marginBottom: 10, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                     <input
                         ref={excelInputRef}
                         type="file"
@@ -741,8 +765,17 @@ function TableConfig({ tableName }: TableConfigProps) {
                     >
                         Import từ Excel (Sheet 1 · Cột 1)
                     </Button>
-                    <Typography.Text type="secondary" style={{ marginLeft: 10, fontSize: 12 }}>
-                        Đọc toàn bộ dòng ở cột đầu tiên, Sheet đầu tiên
+                    <Button
+                        icon={<TableOutlined />}
+                        onClick={handleLoadFromDb}
+                        loading={loadingDbValues}
+                        style={{ borderColor: '#1890ff', color: '#1890ff' }}
+                        size="small"
+                    >
+                        Lấy từ DB ({tableName}.{customColumn})
+                    </Button>
+                    <Typography.Text type="secondary" style={{ fontSize: 11, display: 'block', width: '100%' }}>
+                        Excel: đọc cột đầu tiên Sheet 1 · DB: lấy tất cả giá trị distinct trong cột hiện tại
                     </Typography.Text>
                 </div>
 
